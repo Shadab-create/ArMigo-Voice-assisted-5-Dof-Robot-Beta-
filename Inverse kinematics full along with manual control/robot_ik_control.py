@@ -237,7 +237,7 @@ try:
 
         p.stepSimulation()
         next_loop += 1.0 / LOOP_HZ
-        delay = next_loop - time.perf_counter()
+        delay = next_loop - time.perf_counter() 
         if delay > 0:
             time.sleep(delay)
         else:
@@ -251,3 +251,4 @@ finally:
         ser.close()
     p.disconnect()
     input("Press Enter to exit...")
+
