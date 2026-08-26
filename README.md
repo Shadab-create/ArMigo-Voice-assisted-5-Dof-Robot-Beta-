@@ -11,9 +11,8 @@ The project files are organized into the following main directories:
 * **`ArMigo(stl)/`** — Original 3D CAD modeling assets (`.stl` files) for the structural links including the Base, Base Cover, Joint 1, Joint 2, Joint 3, and Joint 4.
 * **`Armigo Pcb/`** — Complete hardware electronic designs built using KiCad (`.kicad_pcb`, `.kicad_sch`), including design rules and auto-backups.
 * **`Inverse kinematics full along with manual control/`** — Core algorithm software.
-  * `main.py` — Central script running the robot operation.
-  * `inverse_kinematics.py` — Mathematical models mapping coordinate targets to joint angles.
-  * `robot_ik_control.py` / `manual.py` — Dynamic control loops for automated IK and manual overriding.
+  * `robot_ik_control.py` — Central PyBullet IK controller with XYZ movement, automatic gripper leveling, smooth motion, and hardware output.
+  * `manual.py` — Direct joint-by-joint manual override interface.
   * `motor_control.py` / `esp32.c++` — Embedded firmware scripts to bridge software commands to physical actuators.
   * `camera_detection.py` — Computer vision functions and calibration tools using ArUco markers.
   * `my_robot/` — **PyBullet simulation workspace** containing the unified `.urdf` model definition, structural assets, and configurations.
