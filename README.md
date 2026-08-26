@@ -13,7 +13,7 @@ The project files are organized into the following main directories:
 * **`Inverse kinematics full along with manual control/`** — Core algorithm software.
   * `robot_ik_control.py` — Central PyBullet IK controller with XYZ movement, automatic gripper leveling, smooth motion, and hardware output.
   * `manual.py` — Direct joint-by-joint manual override interface.
-  * `motor_control.py` / `esp32.c++` — Embedded firmware scripts to bridge software commands to physical actuators.
+  * `esp32.c++` — Embedded firmware scripts to bridge software commands to physical actuators.
   * `camera_detection.py` — Computer vision functions and calibration tools using ArUco markers.
   * `my_robot/` — **PyBullet simulation workspace** containing the unified `.urdf` model definition, structural assets, and configurations.
 
