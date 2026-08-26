@@ -7,69 +7,62 @@ Adafruit_PWMServoDriver pwm(0x40);
 #define SERVOMAX 2500
 
 int servoChannels[6] = {0, 1, 2, 3, 4, 5};
-int currentPos[6]    = {90, 90, 90, 90, 90, 0};
-int targetPos[6]     = {90, 90, 90, 90, 90, 0};
+float currentPos[6]  = {90, 90, 90, 90, 90, 0};
+uint8_t targetPos[6] = {90, 90, 90, 90, 90, 0};
+int lastWritten[6]   = {-1, -1, -1, -1, -1, -1};
 
-const int RAMP_STEP  = 3;   // ★ increased from 1
-const int RAMP_DELAY = 8;   // ★ decreased from 15
-unsigned long lastUpdate = 0;
+constexpr uint8_t PACKET_START = 0xAA;
+constexpr uint8_t PACKET_SIZE = 9;  // start, sequence, 6 angles, checksum
+constexpr uint32_t UPDATE_INTERVAL_US = 10000;  // 100 Hz motion update
+constexpr float ARM_SPEED_DPS = 120.0f;
+constexpr float GRIPPER_SPEED_DPS = 180.0f;
+uint32_t lastUpdateUs = 0;
 
 int angleToPWM(int angle) {
   return map(angle, 0, 180, SERVOMIN, SERVOMAX);
 }
 
 void updateServos() {
-  unsigned long now = millis();
-  if (now - lastUpdate < RAMP_DELAY) return;
-  lastUpdate = now;
+  const uint32_t now = micros();
+  const uint32_t elapsed = now - lastUpdateUs;
+  if (elapsed < UPDATE_INTERVAL_US) return;
+  lastUpdateUs = now;
+  const float dt = min(elapsed, (uint32_t)50000) * 0.000001f;
 
   for (int i = 0; i < 6; i++) {
-    int maxAngle = (i == 5) ? 60 : 180;
-    int t = constrain(targetPos[i], 0, maxAngle);
+    const float target = targetPos[i];
+    const float maxStep = ((i == 5) ? GRIPPER_SPEED_DPS : ARM_SPEED_DPS) * dt;
+    const float error = target - currentPos[i];
+    currentPos[i] += constrain(error, -maxStep, maxStep);
 
-    if (abs(currentPos[i] - t) > RAMP_STEP) {
-      if (t > currentPos[i]) currentPos[i] += RAMP_STEP;
-      else                   currentPos[i] -= RAMP_STEP;
-    } else {
-      currentPos[i] = t;
+    const int output = constrain((int)lroundf(currentPos[i]), 0, 180);
+    if (output != lastWritten[i]) {
+      pwm.writeMicroseconds(servoChannels[i], angleToPWM(output));
+      lastWritten[i] = output;
     }
-
-    pwm.writeMicroseconds(servoChannels[i], angleToPWM(currentPos[i]));
   }
 }
 
 void readSerial() {
-  static String input = "";
-
-  // ★ Stale buffer guard — if too long, something went wrong, flush it
-  if (input.length() > 40) {
-    input = "";
-    while (Serial.available()) Serial.read();
-    return;
-  }
-
+  static uint8_t packet[PACKET_SIZE];
+  static uint8_t index = 0;
   while (Serial.available()) {
-    char c = Serial.read();
-    if (c == '\n') {
-      int idx = 0;
-      char buf[50];
-      input.toCharArray(buf, sizeof(buf));
-      char* token = strtok(buf, ",");
+    const uint8_t value = Serial.read();
 
-      while (token != NULL && idx < 6) {
-        int maxAngle = (idx == 5) ? 60 : 180;
-        targetPos[idx] = constrain(atoi(token), 0, maxAngle);
-        idx++;
-        token = strtok(NULL, ",");
+    if (index == 0 && value != PACKET_START) continue;
+    packet[index++] = value;
+
+    if (index == PACKET_SIZE) {
+      uint8_t checksum = 0;
+      for (uint8_t i = 0; i < PACKET_SIZE - 1; ++i) checksum ^= packet[i];
+
+      if (checksum == packet[PACKET_SIZE - 1]) {
+        for (uint8_t i = 0; i < 6; ++i) {
+          const uint8_t maxAngle = (i == 5) ? 70 : 180;
+          targetPos[i] = constrain(packet[i + 2], 0, maxAngle);
+        }
       }
-
-      if (idx == 6) {
-        Serial.println("OK");
-      }
-
-      input = "";
-    } else {
-      input += c;
+      index = 0;
     }
   }
 }
@@ -79,9 +72,12 @@ void setup() {
   pwm.begin();
   pwm.setPWMFreq(50);
   delay(100);
+  lastUpdateUs = micros();
 
   for (int i = 0; i < 6; i++) {
-    pwm.writeMicroseconds(servoChannels[i], angleToPWM(currentPos[i]));
+    const int output = (int)currentPos[i];
+    pwm.writeMicroseconds(servoChannels[i], angleToPWM(output));
+    lastWritten[i] = output;
   }
 
   Serial.println("ESP32 Ready");
