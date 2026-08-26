@@ -5,7 +5,6 @@ import numpy as np
 import serial
 import math
 import os
-import threading
 
 # ===========================
 # SERIAL CONFIG (ESP32)
@@ -160,49 +159,44 @@ freeze_counter     = 0
 # ==========================
 # AUTO PITCH STATE
 # ==========================
-auto_j3           = 0.0
-auto_pitch_lock   = threading.Lock()
-auto_pitch_active = True
+auto_j3 = current_angles[3]
 
-SMOOTH_N  = 8
-pitch_buf = []
-KP_PITCH  = 0.8
+SMOOTH_N             = 8
+pitch_buf            = []
+KP_PITCH             = 0.8
+PITCH_UPDATE_INTERVAL = 0.05
+last_pitch_update    = -math.inf
 
-def pitch_controller_thread():
-    global auto_j3, pitch_buf
-    while auto_pitch_active:
-        try:
-            target_pitch_deg = p.readUserDebugParameter(pitch_target_slider)
-            target_x_rad     = math.radians(target_pitch_deg)
+def update_auto_pitch(now):
+    """Update the wrist-pitch target without accessing PyBullet from a thread."""
+    global auto_j3, last_pitch_update
 
-            ee_state  = p.getLinkState(robot, EE_INDEX)
-            ee_euler  = p.getEulerFromQuaternion(ee_state[5])
-            current_x = ee_euler[0]
+    if now - last_pitch_update < PITCH_UPDATE_INTERVAL:
+        return auto_j3
+    last_pitch_update = now
 
-            error = target_x_rad - current_x
+    target_pitch_deg = p.readUserDebugParameter(pitch_target_slider)
+    target_x_rad = math.radians(target_pitch_deg)
 
-            if abs(error) < math.radians(2.0):
-                error = 0.0
+    ee_state = p.getLinkState(robot, EE_INDEX)
+    current_x = p.getEulerFromQuaternion(ee_state[5])[0]
 
-            j3_new = current_angles[3] + KP_PITCH * error
-            j3_new = float(np.clip(j3_new, J3_LOWER, J3_UPPER))
+    # Euler angles wrap at +/-pi.  Taking the shortest angular error avoids a
+    # large target jump when the reported orientation crosses that boundary.
+    error = (target_x_rad - current_x + math.pi) % (2 * math.pi) - math.pi
+    if abs(error) < math.radians(2.0):
+        error = 0.0
 
-            pitch_buf.append(j3_new)
-            if len(pitch_buf) > SMOOTH_N:
-                pitch_buf.pop(0)
-            smoothed = sum(pitch_buf) / len(pitch_buf)
+    j3_new = current_angles[3] + KP_PITCH * error
+    j3_new = float(np.clip(j3_new, J3_LOWER, J3_UPPER))
 
-            with auto_pitch_lock:
-                auto_j3 = smoothed
+    pitch_buf.append(j3_new)
+    if len(pitch_buf) > SMOOTH_N:
+        pitch_buf.pop(0)
+    auto_j3 = sum(pitch_buf) / len(pitch_buf)
+    return auto_j3
 
-        except Exception as e:
-            print(f"[Pitch Thread Error] {e}")
-
-        time.sleep(0.05)
-
-pitch_thread = threading.Thread(target=pitch_controller_thread, daemon=True)
-pitch_thread.start()
-print("[Pitch Controller] Thread started")
+print("[Pitch Controller] Started")
 
 # ==========================
 # PID CONTROLLER
@@ -245,9 +239,21 @@ class JointPID:
                                (1 - alpha) * self.filtered_deriv)
         D = self.Kd * self.filtered_deriv
 
-        output = np.clip(P + I + D,
-                         -self.output_limit,
-                          self.output_limit)
+        requested_output = P + I + D
+
+        # The controller output is applied below as an angle increment.  A
+        # derivative kick must therefore be allowed to brake a move, but not
+        # reverse it past the target; that was the source of the visible
+        # one-frame-forward/one-frame-back oscillation.
+        if error == 0.0:
+            output = 0.0
+        else:
+            if requested_output * error < 0.0:
+                requested_output = P + I
+            output = np.clip(requested_output,
+                             -self.output_limit,
+                              self.output_limit)
+            output = math.copysign(min(abs(output), abs(error)), error)
 
         self.prev_error  = error
         self.prev_output = output
@@ -258,6 +264,7 @@ class JointPID:
 # PID INSTANCES
 # ==========================
 DT = 0.016
+p.setTimeStep(DT)
 
 pid = [
     JointPID(1.0, 0.0, 0.30, DT, 0.04, 0.2),  # joint 0 — base
@@ -361,8 +368,8 @@ try:
                 target_angles = new_target
 
         # --- Pitch override on joint 3 ---
-        with auto_pitch_lock:
-            j3_candidate = auto_j3
+        # Keep all PyBullet reads and writes on this simulation thread.
+        j3_candidate = update_auto_pitch(time.perf_counter())
 
         if abs(j3_candidate - target_angles[3]) > math.radians(1.0):
             target_angles[3] = j3_candidate
@@ -391,7 +398,6 @@ except KeyboardInterrupt:
     print("Exiting simulation...")
 
 finally:
-    auto_pitch_active = False
     if ser:
         ser.close()
     p.disconnect()
